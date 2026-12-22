@@ -1,0 +1,53 @@
+name: Draft from verified build
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful iOS push run on main
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: write
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check run provenance, checksum and create draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          repo="$GITHUB_REPOSITORY"
+          gh api "repos/$repo/actions/runs/$RUN_ID" > run.json
+          jq -e --arg repo "$repo" '.head_repository.full_name == $repo and .event == "push" and .head_branch == "main" and .path == ".github/workflows/ios.yml" and .conclusion == "success"' run.json
+          sha=$(jq -r .head_sha run.json)
+          gh run download "$RUN_ID" -R "$repo" -n iOS-unsigned -D dist
+          cd dist
+          files=(*.ipa)
+          [[ ${#files[@]} == 1 ]]
+          file=${files[0]}
+          [[ "$file" =~ ^Aevum-([0-9]+\.[0-9]+)-build([0-9]+)-iOS-Unsigned\.ipa$ ]]
+          version=${BASH_REMATCH[1]}
+          build=${BASH_REMATCH[2]}
+          hash=$(sha256sum "$file" | cut -d' ' -f1)
+          [[ "$(cat "$file.sha256")" == "$hash  $file" ]]
+          unzip -tq "$file"
+          cat >notes.md <<EOF
+          **iOS 26 及以上 · Build $build · 未签名 IPA**
+
+          日视图把课程与待办排在一起，周视图方便寻找空课。基础功能离线可用，无需注册。
+
+          ### 安装
+          下载 **$file** 并使用自己的证书签名。升级前请先导出本地备份。使用小组件时请保留扩展，并为主应用和扩展配置相同且获授权的 App Group。
+
+          [安装说明](https://github.com/$repo/blob/v$version/Docs/Installation.md) · [更新记录](https://github.com/$repo/blob/v$version/CHANGELOG.md) · [反馈问题](https://github.com/$repo/issues)
+
+          已通过自动化测试。不同签名环境下的文件选择、小组件和通知仍需真机验证。
+
+          SHA-256 · $hash
+          EOF
+          gh release create "v$version" --repo "$repo" --target "$sha" --draft --title "Aevum $version · iOS" --notes-file notes.md "$file" "$file.sha256"
